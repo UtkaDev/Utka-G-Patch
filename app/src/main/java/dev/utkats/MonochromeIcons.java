@@ -352,6 +352,21 @@ final class MonochromeIcons {
                 : notification.extras.getParcelable("oplus_small_icon", Icon.class);
         Icon source = original != null ? original : notification.getSmallIcon();
         if (source == null) return null;
+        // ColorOS DownloadProvider posts its launcher tile even for completed
+        // downloads. Keep real notification resources on other ROMs intact.
+        boolean launcherTile = false;
+        if (source.getType() == Icon.TYPE_RESOURCE && event.getPackageName().equals(source.getResPackage())) {
+            try {
+                var resources = context.getPackageManager().getResourcesForApplication(source.getResPackage());
+                launcherTile = "mipmap".equals(resources.getResourceTypeName(source.getResId()))
+                        || resources.getResourceEntryName(source.getResId()).startsWith("ic_launcher");
+            } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {}
+        }
+        if (launcherTile && "com.android.providers.downloads".equals(event.getPackageName())) {
+            int glyph = "complete".equals(notification.getChannelId())
+                    ? android.R.drawable.stat_sys_download_done : android.R.drawable.stat_sys_download;
+            return alphaMask(context.getDrawable(glyph), context, false);
+        }
         boolean system = isSystemNotification(context, event);
         if (loggedIconSources.add(event.getPackageName())) {
             Log.i(TAG, "Preparing notification icon package=" + event.getPackageName()
@@ -364,7 +379,27 @@ final class MonochromeIcons {
             image = adaptive.getMonochrome() == null ? adaptive.getForeground() : adaptive.getMonochrome();
             if (image == null) return null;
         }
-        return alphaMask(image, context, system);
+        String owner = source.getType() == Icon.TYPE_RESOURCE ? source.getResPackage() : event.getPackageName();
+        boolean vendor = isColorOs(owner) || isColorOs(event.getPackageName()) || (system && launcherTile);
+        Icon mask = alphaMask(image, context, system && !vendor, vendor);
+        if (mask != null || !vendor) return mask;
+        // A notification can use a flat launcher tile with no separable foreground.
+        // Prefer the package's own monochrome layer to a solid tinted square.
+        try {
+            Drawable app = context.getPackageManager().getApplicationIcon(event.getPackageName());
+            if (app instanceof AdaptiveIconDrawable adaptive) {
+                Drawable glyph = adaptive.getMonochrome();
+                if (glyph == null) glyph = adaptive.getForeground();
+                if (glyph != null) return alphaMask(glyph, context, false, true);
+            }
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {}
+        return null;
+    }
+
+    private static boolean isColorOs(String pkg) {
+        return pkg != null && (pkg.startsWith("com.oplus.") || pkg.startsWith("com.coloros.")
+                || pkg.startsWith("com.heytap.") || pkg.startsWith("com.oppo.")
+                || pkg.startsWith("com.realme.") || pkg.startsWith("com.oneplus."));
     }
 
     private static boolean isSystemNotification(Context context, StatusBarNotification event) {
@@ -378,6 +413,10 @@ final class MonochromeIcons {
     }
 
     private static Icon alphaMask(Drawable source, Context context, boolean allowDenseGlyph) {
+        return alphaMask(source, context, allowDenseGlyph, false);
+    }
+
+    private static Icon alphaMask(Drawable source, Context context, boolean allowDenseGlyph, boolean vendor) {
         int size = Math.max(32, Math.min(96, Math.round(24 * context.getResources().getDisplayMetrics().density)));
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Rect previous = new Rect(source.getBounds());
@@ -408,6 +447,21 @@ final class MonochromeIcons {
                     ink.bottom = Math.max(ink.bottom, y + 1);
                 }
                 if (alpha >= 224) opaque++;
+            }
+        }
+        if (vendor && !ink.isEmpty() && opaque >= 0.74f * ink.width() * ink.height()
+                && Math.min(ink.width(), ink.height()) >= 0.78f * Math.max(ink.width(), ink.height())) {
+            int[] glyph = ColorOsGlyph.extract(pixels, size, ink.left, ink.top, ink.right, ink.bottom);
+            if (glyph != null) {
+                bitmap.setPixels(glyph, 0, size, 0, 0, size, size);
+                ink.setEmpty();
+                for (int i = 0; i < glyph.length; i++) {
+                    if ((glyph[i] >>> 24) >= 32) ink.union(i % size, i / size, i % size + 1, i / size + 1);
+                }
+                opaque = 0;
+            } else if (opaque > 0.87f * ink.width() * ink.height()) {
+                bitmap.recycle();
+                return null;
             }
         }
         if (ink.isEmpty() || (!allowDenseGlyph && opaque >= 0.92f * ink.width() * ink.height())) {

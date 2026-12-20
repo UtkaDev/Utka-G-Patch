@@ -11,10 +11,10 @@ import android.util.Log;
 
 final class GoogleWarmup {
     private static final String TAG = "UtkaTS";
-    private static final String PROCESS = LaunchRequest.GOOGLE + ":googleapp";
-    private static final String PUBLIC_SEARCH = "com.google.android.apps.gsa.publicsearch.IPublicSearchService";
-    private static final ComponentName COMPONENT = new ComponentName(LaunchRequest.GOOGLE,
-            "com.google.android.apps.gsa.publicsearch.classicless.ClassicLessPublicSearchService");
+    private final String process;
+    private final String action;
+    private final ComponentName component;
+    private long lastBind;
     private static final long CONNECTION_TIMEOUT_MS = 4_000;
     private final Handler handler;
     private WarmConnection active;
@@ -25,7 +25,13 @@ final class GoogleWarmup {
         if (enabled && application != null) connect(application);
     };
 
-    GoogleWarmup(Handler handler) {
+    GoogleWarmup(Handler handler, boolean search) {
+        process = LaunchRequest.GOOGLE + (search ? ":search" : ":googleapp");
+        action = search ? "com.google.android.ssb.action.SSB_SERVICE"
+                : "com.google.android.apps.gsa.publicsearch.IPublicSearchService";
+        component = new ComponentName(LaunchRequest.GOOGLE, search
+                ? "com.google.android.ssb.service.SsbService"
+                : "com.google.android.apps.gsa.publicsearch.classicless.ClassicLessPublicSearchService");
         this.handler = handler;
     }
 
@@ -33,6 +39,15 @@ final class GoogleWarmup {
         application = context.getApplicationContext();
         enabled = true;
         connect(context);
+    }
+
+    // A fresh bind lets ColorOS thaw the UID during the gesture, before voice invocation.
+    void refresh() {
+        if (!enabled || application == null || android.os.SystemClock.elapsedRealtime() - lastBind < 10000) return;
+        WarmConnection previous = active;
+        active = null;
+        if (connect(application) == null) active = previous;
+        else if (previous != null) previous.disconnect();
     }
 
     void release() {
@@ -44,13 +59,14 @@ final class GoogleWarmup {
     private WarmConnection connect(Context context) {
         if (active != null) return active;
         try {
-            var service = context.getPackageManager().getServiceInfo(COMPONENT, 0);
-            if (!service.exported || !PROCESS.equals(service.processName)) return null;
+            var service = context.getPackageManager().getServiceInfo(component, 0);
+            if (!service.exported || !process.equals(service.processName)) return null;
             // SystemUI owns the binding so Google survives ordinary idle process cleanup.
             var connection = new WarmConnection(context);
             int flags = Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT | Context.BIND_NOT_FOREGROUND;
-            if (context.bindService(new Intent(PUBLIC_SEARCH).setComponent(COMPONENT), connection, flags)) {
+            if (context.bindService(new Intent(action).setComponent(component), connection, flags)) {
                 active = connection;
+                lastBind = android.os.SystemClock.elapsedRealtime();
                 Log.d(TAG, "Requested the Google overlay process for background warmup");
                 handler.postDelayed(connection.timeout, CONNECTION_TIMEOUT_MS);
                 return connection;
@@ -74,7 +90,7 @@ final class GoogleWarmup {
         public void onServiceConnected(ComponentName name, IBinder binder) {
             reconnectDelay = 500;
             handler.removeCallbacks(timeout);
-            Log.d(TAG, "Google overlay is bound to SystemUI");
+            Log.d(TAG, process + " bound to SystemUI");
         }
 
         @Override
@@ -100,7 +116,7 @@ final class GoogleWarmup {
             } catch (IllegalArgumentException e) {
                 Log.d(TAG, "Google warmup connection was already released");
             }
-            if (enabled) retryConnection();
+            if (enabled && active == null) retryConnection();
         }
 
     }

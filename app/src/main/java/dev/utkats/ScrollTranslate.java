@@ -27,10 +27,10 @@ final class ScrollTranslate {
             var configs = dex.findClass(FindClass.create().matcher(ClassMatcher.create()
                     .usingStrings("com.google.android.feature.CONTEXTUAL_SEARCH_LIVE_TRANSLATE")
                     .fields(FieldsMatcher.create().add(FieldMatcher.create().type(Context.class)))
-                    .methods(MethodsMatcher.create().add(MethodMatcher.create().name("<init>").paramCount(38, 45)))));
+                    .methods(MethodsMatcher.create().add(MethodMatcher.create().name("<init>").paramCount(1, 255)))));
             if (configs.size() != 1) throw new IllegalStateException("Ambiguous live translation configuration");
             Class<?> config = configs.get(0).getInstance(loader);
-            var candidates = dex.findClass(FindClass.create().matcher(ClassMatcher.create().fieldCount(4)
+            var candidates = dex.findClass(FindClass.create().matcher(ClassMatcher.create()
                     .fields(FieldsMatcher.create().add(FieldMatcher.create().type(config)))));
             Method gate = null;
             Field feature = null;
@@ -44,30 +44,49 @@ final class ScrollTranslate {
                         .declaredClass(candidate.getName()).returnType(boolean.class).paramCount(0)));
                 if (methods.size() != 1) continue;
                 var data = methods.get(0);
-                Field featureField = null;
+                // Resolve the policy call and both state reads from the gate itself.
+                // Google renames the fields and changes constructor arity between builds.
+                var used = new java.util.LinkedHashSet<Field>();
                 for (var use : data.getUsingFields()) {
-                    var field = use.getField();
-                    if (config.getName().equals(field.getDeclaredClassName()) && "boolean".equals(field.getTypeName())) {
-                        featureField = field.getFieldInstance(loader);
-                    }
+                    var f = use.getField().getFieldInstance(loader);
+                    if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) used.add(f);
                 }
-                if (featureField == null) continue;
                 Class<?> entry = candidate.getInstance(loader);
-                Field invocationField = field(entry, "b");
-                Field policyField = field(entry, "d");
-                Field stateField = field(entry, "c");
-                Method exclusion;
-                try {
-                    exclusion = policyField.getType().getDeclaredMethod("a", invocationField.getType());
-                } catch (NoSuchMethodException e) {
-                    continue;
+                Field featureField = unique(used, config, boolean.class);
+                if (featureField == null) continue;
+                Method exclusion = null;
+                Field invocationField = null, policyField = null;
+                boolean ambiguous = false;
+                for (var call : data.getInvokes()) {
+                    if (call.getParamCount()!=1 || !"boolean".equals(call.getReturnTypeName())) continue;
+                    Method target = call.getMethodInstance(loader);
+                    Field owner = unique(used, entry, target.getDeclaringClass());
+                    Field arg = unique(used, entry, target.getParameterTypes()[0]);
+                    if (owner == null || arg == null || owner.equals(arg)) continue;
+                    if (exclusion != null && !exclusion.equals(target)) { ambiguous = true; break; }
+                    exclusion = target;
+                    policyField = owner;
+                    invocationField = arg;
                 }
-                if (exclusion.getReturnType() != boolean.class) continue;
+                if (ambiguous || exclusion == null) continue;
+                Field stateField = null, activeFlag = null;
+                for (Field f : used) {
+                    if (f.getDeclaringClass()!=entry || f.getType()==config
+                            || f.equals(policyField) || f.equals(invocationField)) continue;
+                    Field flag = unique(used, f.getType(), boolean.class);
+                    if (flag == null) continue;
+                    if (stateField != null) { ambiguous = true; break; }
+                    stateField = f;
+                    activeFlag = flag;
+                }
+                if (ambiguous || stateField == null) continue;
+                for (Field f : java.util.List.of(stateField, activeFlag, invocationField, policyField))
+                    f.setAccessible(true);
                 if (gate != null) throw new IllegalStateException("Ambiguous live translation action");
                 gate = data.getMethodInstance(loader);
                 feature = featureField;
                 state = stateField;
-                active = field(stateField.getType(), "d");
+                active = activeFlag;
                 invocation = invocationField;
                 policy = policyField;
                 excluded = exclusion;
@@ -97,9 +116,13 @@ final class ScrollTranslate {
         }
     }
 
-    private static Field field(Class<?> owner, String name) throws NoSuchFieldException {
-        Field result = owner.getDeclaredField(name);
-        result.setAccessible(true);
+    private static Field unique(Iterable<Field> fields, Class<?> owner, Class<?> type) {
+        Field result = null;
+        for (Field f : fields) {
+            if (f.getDeclaringClass()!=owner || f.getType()!=type) continue;
+            if (result != null) return null;
+            result = f;
+        }
         return result;
     }
 

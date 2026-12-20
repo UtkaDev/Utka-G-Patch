@@ -1,7 +1,6 @@
 """Prepare a systemless sysconfig overlay for ColorOS with Google's bundled JAR."""
 
 import argparse
-import hashlib
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -29,24 +28,8 @@ def prepare(source: Path, output: Path) -> None:
     ).encode()
     modified = original.replace(closing_tag, support + closing_tag, 1)
     ET.fromstring(modified)
-    checksum = hashlib.sha256(original).hexdigest()
-
-    script = f"""#!/system/bin/sh
-STOCK_XML=/product/etc/sysconfig/google.xml
-SUPPORT_JAR=/product/framework/{LIBRARY}.jar
-PATCH_XML=/data/adb/utka-phone-support/google.xml
-[ -f "$STOCK_XML" ] && [ -f "$SUPPORT_JAR" ] && [ -f "$PATCH_XML" ] || exit 0
-read -r checksum remainder <<EOF
-$(/system/bin/sha256sum "$STOCK_XML")
-EOF
-[ "$checksum" = "{checksum}" ] || exit 0
-if /system/bin/mount -o bind "$PATCH_XML" "$STOCK_XML"; then
-    /system/bin/log -t UtkaPhoneSupport "Registered the firmware's Google Phone support configuration"
-else
-    /system/bin/log -t UtkaPhoneSupport "Could not mount the Google Phone support configuration"
-fi
-exit 0
-"""
+    # Rebuild from the current firmware at boot. Never mount a previous OTA's XML.
+    script = Path(__file__).with_name("utka-phone-support.sh").read_text(encoding="utf-8")
     output.mkdir(parents=True, exist_ok=True)
     (output / "google.xml").write_bytes(modified)
     (output / "utka-phone-support.sh").write_text(script, encoding="utf-8", newline="\n")

@@ -21,7 +21,6 @@ final class HandleTiming {
     private final Field show;
     private final Field handler;
     private final WeakHashMap<View, Long> holds = new WeakHashMap<>();
-    private long lastTouch = -1;
 
     HandleTiming(Class<?> handle) throws ReflectiveOperationException {
         this.handle = handle;
@@ -35,19 +34,25 @@ final class HandleTiming {
     }
 
     void install(XposedModule module, LaunchRequest launch) throws ReflectiveOperationException {
+        Runnable prime = launch::prewarmHold;
         var touch = handle.getDeclaredMethod("handleValidTouchEvent", MotionEvent.class);
         module.hook(touch).setExceptionMode(XposedModule.ExceptionMode.PROTECTIVE).intercept(chain -> {
             View view = (View) chain.getThisObject();
             MotionEvent event = (MotionEvent) chain.getArg(0);
             int action = event.getActionMasked();
+            if (action != MotionEvent.ACTION_MOVE) view.removeCallbacks(prime);
+            else if (holds.containsKey(view)) {
+                Object detector = currentDetector.get(view);
+                if (detector == null || !(handler.get(detector) instanceof Handler queue)
+                        || !queue.hasMessages(PRE_LONG_PRESS)) view.removeCallbacks(prime);
+            }
             if (action == MotionEvent.ACTION_DOWN) {
                 holds.remove(view);
-                lastTouch = -1;
                 int x = left.getInt(view);
                 if (launch.isEnabled() && event.getX() >= x && event.getX() <= x + view.getWidth()
                         && UtkaModule.allowed(view.getContext())) {
                     holds.put(view, event.getDownTime());
-                    lastTouch = event.getDownTime();
+                    launch.handleDown = event.getDownTime();
                 }
             } else if (action != MotionEvent.ACTION_MOVE) {
                 holds.remove(view);
@@ -61,11 +66,11 @@ final class HandleTiming {
                 if (action == MotionEvent.ACTION_DOWN) {
                     current.movePreLongPress(event.getDownTime());
                     old.movePreLongPress(event.getDownTime());
+                    view.postDelayed(prime, SHOW_PRESS_MS);
                 }
             }
             return result;
         });
-        launch.setTouchStart(() -> lastTouch);
         Log.i("UtkaTS", "Circle to Search hold set to " + HOLD_MS + " ms on the bottom handle");
     }
 

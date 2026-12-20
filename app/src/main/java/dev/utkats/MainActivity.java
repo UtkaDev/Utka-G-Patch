@@ -122,6 +122,8 @@ public final class MainActivity extends AppCompatActivity {
         });
         addSpaced(cardLayout, settings);
 
+
+
         separator(cardLayout);
         addToggle(cardLayout, "Scroll to Translate", PatchSettings.TRANSLATE);
         addSpaced(cardLayout, label("Включает штатный перевод с прокруткой в совместимых сборках Google. При запуске Android запрашивает захват всего экрана.", 14, false));
@@ -130,7 +132,7 @@ public final class MainActivity extends AppCompatActivity {
         addSpaced(dockCard, label("Показывает виджет приложения Google в доке. При выключении ярлыки возвращаются на свои места.", 14, false));
         separator(dockCard);
         addToggle(dockCard, "Google Swipe Dock-to-Dock", PatchSettings.DOCK_SWIPE);
-        addSpaced(dockCard, label("Свайп вверх по поиску открывает ярлыки на 4 секунды. Работает в режиме замены дока.", 14, false));
+        addSpaced(dockCard, label("Свайп вверх или вниз переключает поиск и ярлыки. Через 4 секунды бездействия поиск вернётся сам.", 14, false));
         addToggle(dockCard, "Google Dock & Stock Apps Dock", PatchSettings.DOCK_STACKED);
         addSpaced(dockCard, label("Показывает поиск над штатным рядом ярлыков и скрывает точки страниц.", 14, false));
         var phoneCard = addCard(features);

@@ -8,15 +8,11 @@ import android.util.Log;
 import android.view.View;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
-import java.util.List;
 
 public final class UtkaModule extends XposedModule {
     private static final String TAG = "UtkaTS";
     private static final String GESTURE_PACKAGE = "com.oplus.systemui.navigationbar.gesture.";
     private Context context;
-    private View handleView;
-    private SearchNavigation navigation;
-    private boolean searchTaskListenerRegistered;
     private String processName;
 
     @Override
@@ -76,7 +72,13 @@ public final class UtkaModule extends XposedModule {
         if (LaunchRequest.GOOGLE.equals(param.getPackageName())
                 && (LaunchRequest.GOOGLE + ":googleapp").equals(processName)) {
             try {
-                if(!Safety.blocked(PatchSettings.CTS)||!Safety.blocked(PatchSettings.TRANSLATE)) StockGoogleSearch.install(this, param.getClassLoader(), param.getApplicationInfo());
+                if (!Safety.blocked(PatchSettings.GOOGLE_DOCK))
+                    DockBlur.install(this, param.getClassLoader(), param.getApplicationInfo().sourceDir);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                Log.w(TAG, "Google widget blur negotiation unavailable", e);
+            }
+            try {
+                if(!Safety.blocked(PatchSettings.TRANSLATE)) StockGoogleSearch.install(this, param.getClassLoader(), param.getApplicationInfo());
             } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 Log.w(TAG, "Stock Google Search hooks unavailable", e);
             }
@@ -98,12 +100,21 @@ public final class UtkaModule extends XposedModule {
             Field inputMonitor = field(monitorField.getType(), "mInputMonitor");
             var pilfer = inputMonitor.getType().getMethod("pilferPointers");
             var launch = new LaunchRequest(loader);
+            try {
+                new HandleTiming(handle).install(this,launch);
+                try {
+                    launch.watchPreview(this, loader);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                    Log.d(TAG, "No matching Recents preview controller", e);
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                Log.d(TAG,"Keeping platform hold duration",e);
+            }
 
             triggerHook = hook(onLongClick).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 if (launch.isEnabled() && allowed(context)) {
                     try {
-                        if (launch.start(context, handleView)) {
-                            if (navigation != null) navigation.start(context);
+                        if (launch.start(context)) {
                             Log.i(TAG, "Bottom handle gesture handled");
                             try {
                                 Object monitor = monitorField.get(null);
@@ -123,8 +134,7 @@ public final class UtkaModule extends XposedModule {
 
             hook(shouldHandle).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 Object receiver = chain.getThisObject();
-                handleView = (View) receiver;
-                context = handleView.getContext();
+                context = ((View) receiver).getContext();
                 if (inRange.getBoolean(receiver) && !keyguardShowing.getBoolean(receiver)
                         && launch.isEnabled() && allowed(context)) return true;
                 return chain.proceed();
@@ -134,81 +144,12 @@ public final class UtkaModule extends XposedModule {
                         Object result = chain.proceed();
                         Context app = ((View) chain.getThisObject()).getContext().getApplicationContext();
                         launch.prepare(app);
-                        if (navigation != null && !searchTaskListenerRegistered) {
-                            searchTaskListenerRegistered = true;
-                            try {
-                                navigation.registerSearchTaskListener(app);
-                            } catch (ReflectiveOperationException | RuntimeException e) {
-                                Log.w(TAG, "Circle to Search task listener unavailable", e);
-                            }
-                        }
                         return result;
                     });
-            hookDisclosure(loader, launch);
-            hookHandleTiming(handle, launch);
-            hookSearchNavigation(loader, launch, monitorField, inputMonitor, pilfer);
-            hookRecents(loader);
             Log.i(TAG, "SystemUI gesture hook active");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             if (triggerHook != null) triggerHook.unhook();
             Log.w(TAG, "SystemUI gesture hook unavailable", e);
-        }
-    }
-
-    private void hookHandleTiming(Class<?> handle, LaunchRequest launch) {
-        try {
-            new HandleTiming(handle).install(this, launch);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Log.w(TAG, "Could not accelerate the Circle to Search hold", e);
-        }
-    }
-
-    private void hookSearchNavigation(ClassLoader loader, LaunchRequest launch, Field monitor,
-            Field inputMonitor, java.lang.reflect.Method pilfer) {
-        HookHandle visibilityHook = null;
-        try {
-            var listener = loader.loadClass("com.android.systemui.assist.AssistManager$3");
-            navigation = new SearchNavigation(launch, monitor.getType(), inputMonitor, pilfer);
-            visibilityHook = hook(listener.getDeclaredMethod("onVoiceSessionWindowVisibilityChanged", boolean.class))
-                    .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        launch.onWindowVisibilityChanged((boolean) chain.getArg(0));
-                        return chain.proceed();
-                    });
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            if (visibilityHook != null) visibilityHook.unhook();
-            Log.w(TAG, "Circle to Search navigation hook unavailable", e);
-        }
-    }
-
-    private void hookRecents(ClassLoader loader) {
-        try {
-            var recents = loader.loadClass("com.android.wm.shell.recents.RecentTasksController");
-            var filter = new SearchRecents();
-            hook(recents.getDeclaredMethod("generateList", List.class, String.class))
-                    .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        if (!"getRecentTasks".equals(chain.getArg(1))) return chain.proceed();
-                        return chain.proceed(new Object[] {filter.withoutSearch((List<?>) chain.getArg(0)),
-                                chain.getArg(1)});
-                    });
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Log.w(TAG, "Circle to Search recents hook unavailable", e);
-        }
-    }
-
-    private void hookDisclosure(ClassLoader loader, LaunchRequest launch) {
-        try {
-            Class<?> callbacks = loader.loadClass(
-                    "com.android.systemui.statusbar.phone.CentralSurfacesCommandQueueCallbacks");
-            hook(callbacks.getDeclaredMethod("showAssistDisclosure"))
-                    .setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                        if (launch.consumeDisclosure()) {
-                            Log.d(TAG, "Skipped the frame for the bottom handle gesture");
-                            return null;
-                        }
-                        return chain.proceed();
-                    });
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Log.w(TAG, "Assist disclosure hook unavailable", e);
         }
     }
 

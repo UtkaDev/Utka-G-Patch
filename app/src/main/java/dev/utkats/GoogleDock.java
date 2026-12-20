@@ -14,12 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.content.SharedPreferences;
-import android.content.res.Configuration;
-import android.database.ContentObserver;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
-import android.provider.Settings;
 import android.view.ViewParent;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
@@ -28,7 +23,6 @@ import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.RemoteViews;
 import android.app.PendingIntent;
 import android.app.ActivityOptions;
@@ -47,9 +41,6 @@ final class GoogleDock {
             "com.google.android.apps.gsa.staticplugins.searchwidget.GoogleSearchWidgetProvider");
     private static final String STORE = "utka_google_dock";
     private static final String WIDGET_ID = "widget_id";
-    private static final String ICON_PALETTE = "icon_material_style_and_seed_color";
-    private static final String[] LOGO_IDS = {"googleapp_search_widget_google_logo",
-            "googleapp_premium_widget_logo", "googleapp_shared_oem_google_logo"};
     private static final long IDLE_MS = 4_000;
     private static final long DOCK_LAUNCH_DELAY_MS = 200;
     private static final long HOME_RETURN_DELAY_MS = 200;
@@ -176,8 +167,23 @@ final class GoogleDock {
                     if (bar != null && bar.getParent() == chain.getThisObject() && bar.isSearchTouch(event)) {
                         return false;
                     }
-                    if (bar != null && bar.showingApps && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                        bar.deferReturn();
+                    if (bar != null && bar.interceptReturn(event)) return true;
+                    return chain.proceed();
+                });
+        // A down in the space between icons has no child target. Android
+        // sends subsequent moves directly to the hotseat's onTouchEvent.
+        module.hook(Platform.method(hotseat,"onTouchEvent", MotionEvent.class))
+                .setExceptionMode(XposedModule.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    if (dock.swipe && hotseat.isInstance(chain.getThisObject())) {
+                        var bar = dock.bars.get(chain.getThisObject());
+                        if (bar != null && bar.trackingReturn) {
+                            var event = (MotionEvent) chain.getArg(0);
+                            if (bar.interceptReturn(event)) return true;
+                            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                                chain.proceed();
+                                return true;
+                            }
+                        }
                     }
                     return chain.proceed();
                 });
@@ -459,6 +465,18 @@ final class GoogleDock {
                 refresh();
             }
         }, filter, Context.RECEIVER_NOT_EXPORTED);
+        IntentFilter updates = new IntentFilter(Intent.ACTION_PACKAGE_REPLACED);
+        updates.addDataScheme("package");
+        updates.addDataSchemeSpecificPart(GOOGLE_WIDGET.getPackageName(), android.os.PatternMatcher.PATTERN_LITERAL);
+        app.registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                retries = 0;
+                refresh();
+                for (SearchBar bar : new java.util.ArrayList<>(bars.values())) {
+                    if (enabled && bar.widget != null) bar.requestWidgetUpdate();
+                }
+            }
+        }, updates, Context.RECEIVER_NOT_EXPORTED);
         try {
             PatchSettings.observe(app, this::refresh);
         } catch (RuntimeException ignored) {
@@ -645,6 +663,32 @@ final class GoogleDock {
         return false;
     }
 
+    // Resource IDs and component packages change between Google builds.
+    // Avoid the voice-only third-party provider and unrelated Glance widgets.
+    private static ComponentName searchProvider(Context context, AppWidgetManager manager) {
+        try {
+            var resources = context.getPackageManager().getResourcesForApplication(LaunchRequest.GOOGLE);
+            ComponentName match = null;
+            boolean ambiguous = false;
+            for (var info : manager.getInstalledProvidersForPackage(
+                    LaunchRequest.GOOGLE, android.os.Process.myUserHandle())) {
+                if ((info.widgetCategory & AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN)==0) continue;
+                if (GOOGLE_WIDGET.equals(info.provider)) return info.provider;
+                if (info.initialLayout == 0) continue;
+                try {
+                    String name = resources.getResourceEntryName(info.initialLayout);
+                    if (!name.startsWith("googleapp_search_widget_initial_layout")) continue;
+                    if (match != null) ambiguous = true;
+                    match = info.provider;
+                } catch (android.content.res.Resources.NotFoundException ignored) { }
+            }
+            if (!ambiguous && match != null) return match;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+            Log.d("UtkaTS", "Google widget discovery unavailable", e);
+        }
+        return GOOGLE_WIDGET;
+    }
+
     private AppWidgetHostView createWidget(Context context, boolean replace) {
         int allocated = -1;
         try {
@@ -662,16 +706,18 @@ final class GoogleDock {
                 if (transition != null) transition.install(host);
             }
             var state = app.getSharedPreferences(STORE, Context.MODE_PRIVATE);
-            int id = state.getInt(WIDGET_ID, -1);
+            ComponentName provider = searchProvider(app, manager);
+            String key = WIDGET_ID;
+            int id = state.getInt(key, -1);
             int oldId = id;
             AppWidgetProviderInfo info = id == -1 ? null : manager.getAppWidgetInfo(id);
-            if (replace || info == null || !GOOGLE_WIDGET.equals(info.provider)) {
+            if (replace || info == null || !provider.equals(info.provider)) {
                 id = host.allocateAppWidgetId();
                 allocated = id;
                 var options = new android.os.Bundle();
                 options.putInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY,
                         AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN);
-                if (!manager.bindAppWidgetIdIfAllowed(id, GOOGLE_WIDGET, options)) {
+                if (!manager.bindAppWidgetIdIfAllowed(id, provider, options)) {
                     return null;
                 }
                 info = manager.getAppWidgetInfo(id);
@@ -689,7 +735,7 @@ final class GoogleDock {
             widget.setPadding(0, 0, 0, 0);
             host.startListening();
             if (allocated != -1) {
-                if (!state.edit().putInt(WIDGET_ID, id).commit()) return null;
+                if (!state.edit().putInt(key, id).commit()) return null;
                 allocated = -1;
                 deleteWidgetId(oldId);
                 if (replace) Log.i("UtkaTS", "Google dock rebound the widget after missing provider content");
@@ -842,6 +888,7 @@ final class GoogleDock {
         private final Method registerAnimation;
         private final Method backAnimationRunning;
         private final Method dockReturnRunning;
+        private DockMenu dockMenu;
         private final WeakHashMap<AppWidgetHostView, Boolean> dockViews = new WeakHashMap<>();
 
         private static DockWidgetTransition create(XposedModule module, Class<?> launcher, ClassLoader loader) {
@@ -916,6 +963,12 @@ final class GoogleDock {
                         if (!dockViews.containsKey(view)) return chain.proceed();
                         // The dock widget has no workspace ItemInfo or editable grid cell.
                         view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                        try {
+                            if (dockMenu==null) dockMenu = new DockMenu(module,loader);
+                            dockMenu.open((AppWidgetHostView)view, launcherContext(view.getContext()));
+                        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                            Log.w("UtkaTS","Native dock menu unavailable",error);
+                        }
                         return true;
                     });
         }
@@ -1070,16 +1123,21 @@ final class GoogleDock {
         private float indicatorAlpha;
         private int indicatorAccessibility;
         private final android.view.ViewTreeObserver.OnPreDrawListener followHotseat = this::followHotseat;
-        private final ContentObserver paletteObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
-            @Override public void onChange(boolean selfChange) { refreshPalette(); }
-        };
-        private int[] logoIds;
-        private PorterDuffColorFilter logoFilter;
-        private PorterDuffColorFilter appliedLogoFilter;
+
+        // ColorOS reapplies the workspace cell scale (e.g. 13/14) after a tap,
+        // outside onLayout. Only normalize the content, leaving host animations intact.
+        private void restoreDockScale(View target) {
+            if (target == null) return;
+            if (target.getScaleX() != 1f) target.setScaleX(1f);
+            if (target.getScaleY() != 1f) target.setScaleY(1f);
+        }
 
         private boolean followHotseat() {
             refreshWidgetVisibility();
-            tintWidgetLogo();
+            if (widgetReady && widget != null) {
+                restoreDockScale(widget.getChildAt(0));
+                blur.draw(widget);
+            }
             if (getParent() != hotseat) {
                 setVisibility(hotseat.getVisibility());
                 setAlpha(hotseat.getAlpha());
@@ -1123,56 +1181,15 @@ final class GoogleDock {
         void attachWidget(AppWidgetHostView view) {
             if (widget != null) removeView(widget);
             widget = view;
-            logoIds = null;
+            blur.bind(view);
             addView(view, 0, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             widget.setVisibility(INVISIBLE);
             if (previousWidth > 0 && previousHeight > 0) updateWidgetSize();
             refreshWidgetVisibility();
         }
 
-        private void refreshPalette() {
-            String palette = Settings.System.getString(getContext().getContentResolver(), ICON_PALETTE);
-            String[] colors = palette == null ? new String[0] : palette.split(",");
-            boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                    == Configuration.UI_MODE_NIGHT_YES;
-            PorterDuffColorFilter filter = null;
-            if (colors.length >= 6) {
-                // ColorOS stores style, seed, then foreground/background pairs for light and dark.
-                try {
-                    filter = new PorterDuffColorFilter(Integer.parseInt(colors[night ? 4 : 2]),
-                            PorterDuff.Mode.SRC_IN);
-                } catch (NumberFormatException ignored) { }
-            }
-            logoFilter = filter;
-            tintWidgetLogo();
-        }
+        private final DockBlur blur = new DockBlur();
 
-        private void tintWidgetLogo() {
-            if (widget == null || !widgetReady || widget.getChildCount() == 0) return;
-            if (logoIds == null) {
-                var resources = widget.getChildAt(0).getResources();
-                logoIds = new int[LOGO_IDS.length];
-                for (int index = 0; index < logoIds.length; index++) {
-                    logoIds[index] = resources.getIdentifier(LOGO_IDS[index], "id", LaunchRequest.GOOGLE);
-                }
-            }
-            for (int id : logoIds) {
-                if (id != 0 && widget.findViewById(id) instanceof ImageView logo) {
-                    if (logoFilter != null) {
-                        if (logo.getColorFilter() != logoFilter) logo.setColorFilter(logoFilter);
-                    } else if (appliedLogoFilter != null && logo.getColorFilter() == appliedLogoFilter) {
-                        logo.clearColorFilter();
-                    }
-                }
-            }
-            appliedLogoFilter = logoFilter;
-        }
-
-        @Override
-        protected void onConfigurationChanged(Configuration configuration) {
-            super.onConfigurationChanged(configuration);
-            refreshPalette();
-        }
 
         // This runs inside the LSPosed launcher hook, with a fallback for firmware without the field.
         @android.annotation.SuppressLint("SoonBlockedPrivateApi")
@@ -1187,9 +1204,20 @@ final class GoogleDock {
             }
         }
 
+        // Some providers publish a Glance root with only empty FrameLayouts.
+        private static boolean hasContent(View v) {
+            if (v.getVisibility() == GONE) return false;
+            if (v instanceof android.widget.ImageView image && image.getDrawable()!=null) return true;
+            if (v instanceof android.widget.TextView label && label.length()>0) return true;
+            if (v instanceof ViewGroup group) {
+                for (int i=0;i<group.getChildCount();i++) if(hasContent(group.getChildAt(i))) return true;
+            }
+            return false;
+        }
+
         private void refreshWidgetVisibility() {
             if (widget == null) return;
-            boolean ready = widget.getChildCount() > 0;
+            boolean ready = widget.getChildCount() > 0 && hasContent(widget.getChildAt(0));
             try {
                 // AppWidgetHostView uses mode 1 for provider content and other modes for placeholders.
                 if (VIEW_MODE != null) ready &= VIEW_MODE.getInt(widget) == 1;
@@ -1246,16 +1274,58 @@ final class GoogleDock {
             return handleSwipe(event) || ownsGesture || super.onTouchEvent(event);
         }
 
+        private boolean trackingReturn;
+        private float returnX, returnY;
+
+        // The search bar is invisible here. Let the hotseat cancel its child
+        // only after a deliberate vertical move, preserving taps and drags.
+        boolean interceptReturn(MotionEvent event) {
+            if (!allowSwipe || !showingApps || dragging || event.getPointerCount() != 1) {
+                trackingReturn = false;
+                return false;
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    deferReturn();
+                    returnX = event.getX();
+                    returnY = event.getY();
+                    trackingReturn = returnX >= 0 && returnX < hotseat.getWidth()
+                            && returnY >= 0 && returnY < hotseat.getHeight();
+                    // Keep the launcher's pull-down notification gesture from
+                    // stealing the stream before the hotseat sees the move.
+                    if (trackingReturn && hotseat.getParent() != null)
+                        hotseat.getParent().requestDisallowInterceptTouchEvent(true);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (!trackingReturn) break;
+                    float dy = event.getY() - returnY;
+                    float dx = Math.abs(event.getX() - returnX);
+                    int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    if (dx > slop && dx >= Math.abs(dy)) trackingReturn = false;
+                    if (trackingReturn && Math.abs(dy) > slop && Math.abs(dy) > dx) {
+                        trackingReturn = false;
+                        showSearch(dy > 0 ? 1 : -1);
+                        return true;
+                    }
+                    break;
+                default:
+                    trackingReturn = false;
+            }
+            return false;
+        }
+
         private boolean handleSwipe(MotionEvent event) {
             if (!ownsGesture || event.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
-            float delta = downY - event.getY();
+            float delta = Math.abs(downY - event.getY());
             if (delta <= ViewConfiguration.get(getContext()).getScaledTouchSlop()
                     || delta <= Math.abs(event.getX() - downX)) return false;
-            revealApps();
+            revealApps(event.getY() > downY ? 1 : -1);
             return true;
         }
 
-        void revealApps() {
+        void revealApps() { revealApps(-1); }
+
+        void revealApps(int direction) {
             if (!allowSwipe) return;
             if (!showingApps) {
                 showingApps = true;
@@ -1264,10 +1334,11 @@ final class GoogleDock {
                 shortcuts.animate().cancel();
                 shortcuts.setVisibility(originalVisibility);
                 shortcuts.setAlpha(0f);
-                shortcuts.setTranslationY(dp(this, 18));
+                trackingReturn = false;
+                shortcuts.setTranslationY(-direction * dp(this, 18));
                 shortcuts.animate().alpha(1f).translationY(0f).setDuration(330)
                         .setInterpolator(interpolator).start();
-                animate().alpha(0f).translationY(-dp(this, 22)).setDuration(290)
+                animate().setUpdateListener(frame -> blur.progress()).alpha(0f).translationY(direction * dp(this, 22)).setDuration(290)
                         .setInterpolator(interpolator).withEndAction(() -> {
                             if (showingApps) setVisibility(INVISIBLE);
                         }).start();
@@ -1352,6 +1423,7 @@ final class GoogleDock {
         public void onWindowFocusChanged(boolean hasFocus) {
             super.onWindowFocusChanged(hasFocus);
             if (hasFocus) {
+                blur.resume();
                 confirmHomeReturn();
                 if (!showingApps && !openedFromWidget) refreshWidgetVisibility();
             }
@@ -1367,7 +1439,9 @@ final class GoogleDock {
             if (!dragging) postDelayed(returnToSearch, delay);
         }
 
-        void showSearch() {
+        void showSearch() { showSearch(getTranslationY() > 0 ? -1 : 1); }
+
+        void showSearch(int direction) {
             removeCallbacks(returnToSearch);
             if (!showingApps) return;
             showingApps = false;
@@ -1375,10 +1449,11 @@ final class GoogleDock {
             animate().cancel();
             shortcuts.animate().cancel();
             refreshWidgetVisibility();
+            if (getVisibility() != VISIBLE) setTranslationY(-direction * dp(this, 22));
             setVisibility(VISIBLE);
-            animate().alpha(1f).translationY(0f).setDuration(SHOW_SEARCH_DURATION_MS)
+            animate().setUpdateListener(frame -> blur.progress()).alpha(1f).translationY(0f).setDuration(SHOW_SEARCH_DURATION_MS)
                     .setInterpolator(interpolator).start();
-            shortcuts.animate().alpha(0f).translationY(dp(this, 18)).setDuration(SHOW_SEARCH_DURATION_MS)
+            shortcuts.animate().alpha(0f).translationY(direction * dp(this, 18)).setDuration(SHOW_SEARCH_DURATION_MS)
                     .setInterpolator(interpolator).withEndAction(() -> {
                         if (!showingApps && getParent() == hotseat) {
                             returningToSearch = false;
@@ -1410,15 +1485,13 @@ final class GoogleDock {
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            getContext().getContentResolver().registerContentObserver(
-                    Settings.System.getUriFor(ICON_PALETTE), false, paletteObserver);
-            refreshPalette();
+            if (widget != null) blur.bind(widget);
             getViewTreeObserver().addOnPreDrawListener(followHotseat);
         }
 
         @Override
         protected void onDetachedFromWindow() {
-            getContext().getContentResolver().unregisterContentObserver(paletteObserver);
+            blur.clear();
             getViewTreeObserver().removeOnPreDrawListener(followHotseat);
             super.onDetachedFromWindow();
         }

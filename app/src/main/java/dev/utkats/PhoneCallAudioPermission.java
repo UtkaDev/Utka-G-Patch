@@ -17,17 +17,31 @@ final class PhoneCallAudioPermission {
         Class<?> provider = loader.loadClass("com.android.server.audio.AudioServerPermissionProvider");
         Field packages = provider.getDeclaredField("mPackageMap");
         packages.setAccessible(true);
-        var constructor = provider.getDeclaredConstructor(Collection.class, BiPredicate.class, Supplier.class);
+        // Android 17 supplies indexed package states instead of a collection.
+        java.lang.reflect.Constructor<?> constructor = null;
+        int index = -1;
+        for (var candidate : provider.getDeclaredConstructors()) {
+            var types = java.util.Arrays.asList(candidate.getParameterTypes());
+            if (!types.contains(Supplier.class)
+                    || (!types.contains(Collection.class) && !types.contains(Map.class))
+                    || !types.contains(BiPredicate.class)) continue;
+            if (constructor != null || types.indexOf(BiPredicate.class) != types.lastIndexOf(BiPredicate.class))
+                throw new NoSuchMethodException("Ambiguous audio policy");
+            constructor = candidate;
+            index = types.indexOf(BiPredicate.class);
+        }
+        if (constructor == null) throw new NoSuchMethodException("Unknown audio policy");
+        final int predicate = index;
         var gate=new ProcessFlag(module,PatchSettings.PHONE_AUDIO);
         module.hook(constructor).setExceptionMode(XposedModule.ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object instance = chain.getThisObject();
             Object[] args = chain.getArgs().toArray();
             @SuppressWarnings("unchecked")
-            var platform = (BiPredicate<Integer, String>) args[1];
+            var platform = (BiPredicate<Integer, String>) args[predicate];
             BiPredicate<Integer, String> audioPermission = (uid, permission) ->
                     platform.test(uid, permission)
                             || (MODIFY_PHONE_STATE.equals(permission) && isGooglePhone(packages, instance, uid) && allowed(gate));
-            args[1] = audioPermission;
+            args[predicate] = audioPermission;
             Object result = chain.proceed(args);
             Log.i(TAG, "Google Phone transmit audio policy attached");
             return result;
@@ -44,7 +58,10 @@ final class PhoneCallAudioPermission {
         if (uid < Process.FIRST_APPLICATION_UID || uid > Process.LAST_APPLICATION_UID) return false;
         try {
             if (!(packages.get(provider) instanceof Map<?, ?> map)) return false;
-            return map.get(uid) instanceof Collection<?> names
+            Object entry = map.get(uid);
+            if (entry instanceof Map<?, ?> states)
+                return states.size() == 1 && states.containsKey(StockPhoneAudio.PHONE);
+            return entry instanceof Collection<?> names
                     && names.size() == 1 && names.contains(StockPhoneAudio.PHONE);
         } catch (IllegalAccessException | RuntimeException e) {
             return false;

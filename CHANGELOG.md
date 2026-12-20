@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.3-beta.1
+
+- Prepare Google Search during a navigation handle hold to reduce delays after idle on ColorOS.
+- Cancel the pending Recents preview before opening Circle to Search on supported SystemUI builds. Keep normal Home and Recents gestures available.
+- Use Google's widget preferences and move widget editing to the dock long-press menu.
+- Update notification icon handling and Google Phone compatibility.
+
+Tested the Circle to Search gesture on ColorOS 17. Other firmware versions need verification.
+
 ## 1.0.0 — 2026-12-17
 
 First public release. The earlier 1.4.0-rc labels refer to development builds. Android versionCode continues at 65 for in-place updates with the release key.

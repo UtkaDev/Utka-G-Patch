@@ -16,7 +16,6 @@ import android.os.SystemClock;
 import android.os.UserManager;
 import android.provider.Settings;
 import android.util.Log;
-import android.view.View;
 import java.lang.reflect.Method;
 
 final class LaunchRequest {
@@ -28,38 +27,72 @@ final class LaunchRequest {
     private static final int SHOW_SOURCE_ASSIST_GESTURE = 1 << 2;
     private static final long REPEAT_GUARD_MS = 350;
     private static final long READY_POLL_MS = 80;
-    private static final long SESSION_TRANSITION_MS = 72;
-    private static final long SEARCH_TASK_TIMEOUT_MS = 8000;
     private static final int READY_POLLS = 15;
-    private static final long DISCLOSURE_TIMEOUT_MS = 500;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final GoogleWarmup warmup = new GoogleWarmup(handler);
+    private final GoogleWarmup warmup = new GoogleWarmup(handler, false);
+    private final GoogleWarmup search = new GoogleWarmup(handler, true);
+
+    void prewarmHold() {
+        if (isEnabled()) search.refresh();
+    }
     private volatile long lastAccepted = -REPEAT_GUARD_MS;
-    private long disclosureDeadline;
     private boolean pending;
-    private int launchId;
-    private volatile long visibilityDeadline;
-    private volatile boolean searchVisible;
+    long handleDown = -1000;
+    private volatile Preview preview;
+    private record Preview(java.lang.ref.WeakReference<Object> controller, Handler shell, long started) {}
+
+    // ColorOS starts a speculative Recents transition on DOWN, even without a swipe.
+    void watchPreview(io.github.libxposed.api.XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> type = Class.forName("com.android.wm.shell.recents.RecentsTransitionHandler$RecentsController", false, loader);
+        var start = type.getDeclaredMethod("start", Class.forName("android.window.TransitionInfo", false, loader),
+                android.view.SurfaceControl.Transaction.class, android.view.SurfaceControl.Transaction.class,
+                Class.forName("com.android.wm.shell.transition.Transitions$TransitionFinishCallback", false, loader));
+        cancelPreview = type.getDeclaredMethod("cancel", boolean.class, boolean.class, String.class);
+        cancelPreview.setAccessible(true);
+        finishCallback = type.getDeclaredField("mFinishCB");
+        finishCallback.setAccessible(true);
+        module.hook(start).setExceptionMode(io.github.libxposed.api.XposedModule.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            long started = SystemClock.uptimeMillis();
+            Object result = chain.proceed();
+            if (enabled && Boolean.TRUE.equals(result) && Looper.myLooper() != null)
+                preview = new Preview(new java.lang.ref.WeakReference<>(chain.getThisObject()), new Handler(Looper.myLooper()), started);
+            return result;
+        });
+    }
+    private Method cancelPreview;
+    private java.lang.reflect.Field finishCallback;
+
+    private void afterPreview(Context context, Screen origin, int id) {
+        Preview current = preview;
+        preview = null;
+        long age = SystemClock.uptimeMillis() - handleDown;
+        // Only unwind the preview belonging to this confirmed long press.
+        if (current != null && current.started >= handleDown && age >= 0 && age < 600
+                && current.shell.post(() -> {
+                    try {
+                        Object controller = current.controller.get();
+                        if (controller != null && finishCallback.get(controller) != null && id == launchId) {
+                            cancelPreview.invoke(controller, false, false, "CircleToSearch");
+                            Log.d(TAG, "Released handle preview before CTS");
+                        }
+                    } catch (ReflectiveOperationException | RuntimeException e) {
+                        Log.w(TAG, "Could not release handle preview", e);
+                    } finally {
+                        handler.post(() -> {
+                            if (id == launchId) launchWhenReady(context, foreground(context), id, READY_POLLS, true);
+                        });
+                    }
+                })) return;
+        launchWhenReady(context, origin, id, READY_POLLS, true);
+    }
+    private volatile int launchId;
     private final Method getService;
     private final Method asInterface;
     private final Method show;
-    private final Method hideSession;
-    private final Method closeSession;
+    private final Method hide;
     private final Method activeService;
     private boolean listeningForUnlock;
     private volatile boolean enabled = true;
-    private long searchTaskDeadline;
-    private int searchTaskId = -1;
-    private volatile boolean sessionSettled;
-    private final NavigationCapture navigationCapture;
-    private View navigationHandle;
-    private java.util.function.LongSupplier touchStart = () -> -1;
-    private long requestTouch = -1;
-
-    void setTouchStart(java.util.function.LongSupplier touchStart) {
-        this.touchStart = touchStart;
-    }
-
     LaunchRequest(ClassLoader loader) throws ReflectiveOperationException {
         Class<?> manager = Class.forName("com.android.internal.app.IVoiceInteractionManagerService", false, loader);
         Class<?> callback = Class.forName("com.android.internal.app.IVoiceInteractionSessionShowCallback", false, loader);
@@ -67,16 +100,8 @@ final class LaunchRequest {
         asInterface = Class.forName(manager.getName() + "$Stub", false, loader).getMethod("asInterface", IBinder.class);
         show = manager.getMethod("showSessionForActiveService", Bundle.class, int.class, String.class,
                 callback, IBinder.class);
-        hideSession = manager.getMethod("hideSessionFromSession", IBinder.class);
-        closeSession = manager.getMethod("hideCurrentSession");
+        hide = manager.getMethod("hideSessionFromSession", IBinder.class);
         activeService = manager.getMethod("getActiveServiceComponentName");
-        NavigationCapture capture = null;
-        try {
-            capture = new NavigationCapture();
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            Log.w(TAG, "Navigation screenshot exclusion unavailable", e);
-        }
-        navigationCapture = capture;
     }
 
     void prepare(Context context) {
@@ -87,7 +112,6 @@ final class LaunchRequest {
         PatchSettings.observe(app, () -> {
             enabled = PatchSettings.read(app, PatchSettings.CTS);
             prepareInBackground(app);
-            if (!enabled && navigationCapture != null) navigationCapture.restore();
         });
         var filter = new IntentFilter(Intent.ACTION_USER_UNLOCKED);
         filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -122,9 +146,11 @@ final class LaunchRequest {
         var power = context.getSystemService(PowerManager.class);
         if (enabled && power != null && prepareAssistant(context)) {
             warmup.prepare(context);
+            search.prepare(context);
         } else {
             cancelPendingLaunch();
             warmup.release();
+            search.release();
         }
     }
 
@@ -140,19 +166,17 @@ final class LaunchRequest {
                 && Settings.Secure.putString(resolver, INTERACTOR_SETTING, chosen);
     }
 
-    boolean start(Context context, View handle) throws ReflectiveOperationException {
+    boolean start(Context context) throws ReflectiveOperationException {
         if (!enabled) return false;
         if (pending || SystemClock.elapsedRealtime() - lastAccepted < REPEAT_GUARD_MS) return true;
         Screen origin = foreground(context);
         if (isSearchScreen(origin)) return true;
         if (!prepareAssistant(context)) return false;
 
-        navigationHandle = handle;
-        requestTouch = touchStart.getAsLong();
         int id = ++launchId;
         pending = true;
         var app = context.getApplicationContext();
-        Runnable request = () -> launchWhenReady(context, origin, id, READY_POLLS, true);
+        Runnable request = () -> afterPreview(context, origin, id);
         handler.post(() -> {
             warmup.prepare(app);
             request.run();
@@ -160,7 +184,7 @@ final class LaunchRequest {
         return true;
     }
 
-    private void launchWhenReady(Context context, Screen origin, int id, int polls, boolean reset) {
+    private void launchWhenReady(Context context, Screen origin, int id, int polls, boolean fresh) {
         if (id != launchId) return;
         pending = false;
         try {
@@ -168,15 +192,15 @@ final class LaunchRequest {
             Object service = voiceService();
             if (service == null || !isGoogle((ComponentName) activeService.invoke(service))) {
                 if (polls > 0) {
-                    pending = handler.postDelayed(() -> launchWhenReady(context, origin, id, polls - 1, reset),
+                    pending = handler.postDelayed(() -> launchWhenReady(context, origin, id, polls - 1, fresh),
                             READY_POLL_MS);
                 }
                 return;
             }
-            // Clear a stale session before sending the only show request for this hold.
-            if (reset && !sessionSettled && Boolean.TRUE.equals(hideSession.invoke(service, (Object) null))) {
-                pending = handler.postDelayed(() -> launchWhenReady(context, origin, id, polls, false),
-                        SESSION_TRANSITION_MS);
+            // ColorOS can keep a shown voice session after Lensient has gone.
+            // Reset it only on a new hold, never during Home or Recents gestures.
+            if (fresh && Boolean.TRUE.equals(hide.invoke(service, (Object)null))) {
+                pending = handler.postDelayed(() -> launchWhenReady(context,origin,id,polls,false), 32);
                 return;
             }
             if (!requestSession(context, service)) Log.w(TAG, "Google declined the Circle to Search request");
@@ -202,7 +226,7 @@ final class LaunchRequest {
     }
 
     private static boolean isSearchScreen(Screen screen) {
-        return screen != null && SearchRecents.isLens(screen.component);
+        return screen != null && isGoogle(screen.component) && "com.google.android.apps.search.lens.LensientActivity".equals(screen.component.getClassName());
     }
 
     private record Screen(int taskId, ComponentName component) {}
@@ -213,69 +237,6 @@ final class LaunchRequest {
 
     private static boolean isGoogle(ComponentName component) {
         return component != null && GOOGLE.equals(component.getPackageName());
-    }
-
-    boolean consumeDisclosure() {
-        if (SystemClock.elapsedRealtime() >= disclosureDeadline) return false;
-        disclosureDeadline = 0;
-        return true;
-    }
-
-    void onWindowVisibilityChanged(boolean visible) {
-        if (visible) sessionSettled = false;
-        searchVisible = visible && (searchVisible || SystemClock.elapsedRealtime() < visibilityDeadline);
-        if (searchVisible) visibilityDeadline = 0;
-    }
-
-    boolean isSearchVisible() {
-        return searchVisible;
-    }
-
-    boolean wasRecentlyRequested() {
-        return SystemClock.elapsedRealtime() - lastAccepted < 3000;
-    }
-
-    void onSearchTaskOpened(int taskId) {
-        if (SystemClock.elapsedRealtime() >= searchTaskDeadline) return;
-        searchTaskId = taskId;
-        searchTaskDeadline = 0;
-        if (requestTouch >= 0) {
-            Log.i(TAG, "Circle to Search activity from touch: " + (SystemClock.uptimeMillis() - requestTouch) + " ms");
-        }
-    }
-
-    void onSearchTaskRemoved(Context context, int taskId) {
-        if (searchTaskId != taskId) return;
-        searchTaskId = -1;
-        if (pending || !isGoogle(Settings.Secure.getString(context.getContentResolver(), INTERACTOR_SETTING))) {
-            return;
-        }
-        try {
-            Object service = voiceService();
-            if (service != null && Boolean.TRUE.equals(hideSession.invoke(service, (Object) null))) {
-                sessionSettled = true;
-                Log.d(TAG, "Settled the Google session after closing Circle to Search");
-            }
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            Log.w(TAG, "Could not settle the Google session after closing Circle to Search", e);
-        }
-    }
-
-    void dismissSearch(Context context) {
-        cancelPendingLaunch();
-        handler.post(() -> {
-            if (!searchVisible || !UtkaModule.allowed(context) || !isGoogle(Settings.Secure.getString(
-                    context.getContentResolver(), INTERACTOR_SETTING))) return;
-            try {
-                Object service = voiceService();
-                if (service != null) {
-                    closeSession.invoke(service);
-                    Log.d(TAG, "Asked Google to close Circle to Search");
-                }
-            } catch (ReflectiveOperationException | RuntimeException e) {
-                Log.w(TAG, "Could not close Circle to Search", e);
-            }
-        });
     }
 
     void cancelPendingLaunch() {
@@ -295,26 +256,9 @@ final class LaunchRequest {
         args.putInt("omni.entry_point", 1);
         args.putInt("invocation_type", 8);
         args.putLong("invocation_time_ms", now);
-        visibilityDeadline = now + 3000;
-        boolean accepted = false;
-        if (navigationCapture != null) navigationCapture.exclude(navigationHandle);
-        try {
-            accepted = Boolean.TRUE.equals(show.invoke(service, args, SHOW_SOURCE_ASSIST_GESTURE,
-                    context.getAttributionTag(), null, null));
-        } finally {
-            if (!accepted && navigationCapture != null) navigationCapture.restore();
-        }
-        if (accepted) {
-            lastAccepted = now;
-            sessionSettled = false;
-            searchTaskId = -1;
-            searchTaskDeadline = now + SEARCH_TASK_TIMEOUT_MS;
-            disclosureDeadline = SystemClock.elapsedRealtime() + DISCLOSURE_TIMEOUT_MS;
-            Log.d(TAG, "Google accepted the Circle to Search session"
-                    + (requestTouch < 0 ? "" : " after " + (SystemClock.uptimeMillis() - requestTouch) + " ms from touch"));
-        }
-        if (!accepted) visibilityDeadline = 0;
+        boolean accepted = Boolean.TRUE.equals(show.invoke(service, args, SHOW_SOURCE_ASSIST_GESTURE,
+                context.getAttributionTag(), null, null));
+        if (accepted) lastAccepted = now;
         return accepted;
     }
 }
-
