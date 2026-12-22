@@ -5,6 +5,7 @@
     <queries>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
         <package android:name="com.google.android.dialer" />
+        <package android:name="com.google.android.gms" />
     </queries>
     <application android:label="Utka G-Patch" android:theme="@style/Theme.UtkaTS"
         android:name=".UtkaApplication"

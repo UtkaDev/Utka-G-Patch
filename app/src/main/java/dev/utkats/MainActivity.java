@@ -146,7 +146,12 @@ public final class MainActivity extends AppCompatActivity {
         var iconsCard = addCard(features);
         addToggle(iconsCard, "Google Monochrome Status Bar Icons", PatchSettings.MONO_ICONS);
         addSpaced(iconsCard, label("Эксперимент. Показывает маленькие значки уведомлений рядом с часами в системном цвете.", 14, false));
-        PixelSounds.add(this, addCard(features));
+        var quickShareCard = addCard(features);
+        QuickShare.add(this, quickShareCard);
+        addSpaced(quickShareCard, label("Отправка и приём файлов с устройств поблизости через Google Quick Share.", 14, false));
+        var pixelSoundsCard = addCard(features);
+        PixelSounds.add(this, pixelSoundsCard);
+        addSpaced(pixelSoundsCard, label("Заменяет системные звуки на звуки Pixel и добавляет мелодии Pixel в настройки ColorOS.", 14, false));
         addLogs();
         Safety.add(this,content);
         Community.add(this,content);
@@ -178,6 +183,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void addHeader(LinearLayout parent) {
         int badgeInset = dp(12);
+        int headerInset = dp(20);
         var card = newCard(com.google.android.material.R.attr.colorPrimaryContainer);
         var panel = new FrameLayout(this);
         card.addView(panel);
@@ -186,8 +192,8 @@ public final class MainActivity extends AppCompatActivity {
         var copy = new LinearLayout(this);
         copy.setOrientation(LinearLayout.VERTICAL);
         copy.setGravity(Gravity.START);
-        copy.setPaddingRelative(dp(20), dp(24), dp(76), dp(20));
-        panel.addView(copy);
+        copy.setPaddingRelative(headerInset, dp(24), headerInset, dp(20));
+        panel.addView(copy, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         int color = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnPrimaryContainer, 0);
         var title = label("Utka G-Patch", 32, true);
         title.setTextColor(color);
@@ -201,22 +207,19 @@ public final class MainActivity extends AppCompatActivity {
         } catch (PackageManager.NameNotFoundException ignored) {
             // PackageManager always resolves the running application.
         }
-        String release = "Pre-Release";
-        var badgeText = new android.text.SpannableString(version + "  ·  " + release);
-        badgeText.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),
-                badgeText.length() - release.length(), badgeText.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        var badge = label("", 12, false);
-        badge.setText(badgeText);
+        var badge = label(version, 12, true);
         badge.setTextColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSecondaryContainer, color));
         badge.setPaddingRelative(badgeInset, dp(6), badgeInset, dp(6));
         var badgeShape = new MaterialShapeDrawable(ShapeAppearanceModel.builder().setAllCornerSizes(dp(20)).build());
         badgeShape.setFillColor(ColorStateList.valueOf(MaterialColors.getColor(this,
                 com.google.android.material.R.attr.colorSecondaryContainer, 0)));
         badge.setBackground(badgeShape);
-        var badgeParams = new LinearLayout.LayoutParams(-2, -2);
-        badgeParams.topMargin = dp(16);
-        badgeParams.setMarginStart(-badgeInset);
-        copy.addView(badge, badgeParams);
+        var badgeRow = new FrameLayout(this);
+        badgeRow.addView(badge, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END));
+        var rowParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowParams.topMargin = dp(16);
+        copy.addView(badgeRow, rowParams);
         parent.addView(card, new LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -506,7 +509,7 @@ public final class MainActivity extends AppCompatActivity {
         layout.addView(view, params);
     }
 
-    private int dp(int value) {
+    int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }

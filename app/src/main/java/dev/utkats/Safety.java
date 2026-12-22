@@ -27,6 +27,7 @@ final class Safety {
             case PatchSettings.DOCK_STACKED -> "s";
             case PatchSettings.PHONE_AUDIO -> "p";
             case "pixel" -> "a";
+            case QuickShare.KEY -> "q";
             default -> throw new IllegalArgumentException(key);
         };
     }

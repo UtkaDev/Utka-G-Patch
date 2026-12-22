@@ -16,6 +16,7 @@ features() {
       com.google.android.dialer) echo pf;;
       com.android.settings|com.oplus.camera|com.android.nfc|com.oplus.screenshot) echo af;;
       system_server) echo p;;
+      com.google.android.gms|com.google.android.gms.persistent|com.google.android.gms.ui) echo q;;
       dev.utkats) echo all;;
       *) return 1;;
     esac
@@ -23,7 +24,7 @@ features() {
 decide() {
     group=$(features "$1") || return 1
     case "$2" in
-      [cidwsftpa]) case "$group" in *"$2"*) echo "$2"; return;; esac;;
+      [cidwsftpaq]) case "$group" in *"$2"*) echo "$2"; return;; esac;;
     esac
     echo "$group"
 }
@@ -50,9 +51,10 @@ rollback() {
     if [ "$1" = all ];then next=all
     else
         next=
-        for k in c i d w s f t p a; do case "$old$1" in *"$k"*) next=$next$k;;esac;done
+        for k in c i d w s f t p a q; do case "$old$1" in *"$k"*) next=$next$k;;esac;done
     fi
     publish "$next" || exit 1
+    case "$next" in all|*q*) [ ! -f quick-share/restore ] || sh quick-share/restore;;esac
     case "$next" in all|*f*) restore_font;;esac
     case "$next" in all|*a*) if [ -f "$P/active" ];then sh "$P/control.sh" off;fi;;esac
 }
@@ -85,6 +87,12 @@ watch() {
     reader=$!
     until [ "$(getprop sys.boot_completed)" = 1 ];do sleep 6;done
     rm -f booting
+    if [ -f quick-share/restore ];then
+        case "$(cat mask 2>/dev/null)" in
+            all|*q*) sh quick-share/restore;;
+            *) [ -f quick-share/applied ] || sh quick-share/restore;;
+        esac
+    fi
     if [ "$(cat mask 2>/dev/null)" = all ] && [ -f "$P/active" ];then sh "$P/control.sh" off;fi
     if [ -f "$P/pending" ] && [ ! -f /data/adb/service.d/utka-pixel-audio.sh ];then
         /system/bin/sh "$P/control.sh" recover
@@ -119,7 +127,7 @@ case "$1" in
     sleep 1
     test -f watch.lock && ! flock -n 0 <watch.lock;;
   watch) watch;;
-  arm) case "$2" in [cidwsftpa]) echo "$(cut -d. -f1 /proc/uptime) $2" > last;;*) exit 1;;esac;;
+  arm) case "$2" in [cidwsftpaq]) echo "$(cut -d. -f1 /proc/uptime) $2" > last;;*) exit 1;;esac;;
   safe) rollback all;;
   clear) rm -f last count.*;publish "";;
   status) cat mask 2>/dev/null || :;;

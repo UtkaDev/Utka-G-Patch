@@ -1,5 +1,13 @@
 # Changelog
 
+## Beta 1.1
+
+- Restores Google Quick Share on compatible ColorOS builds, including the share sheet, Google settings and Quick Settings tile.
+- Adds a Quick Share toggle, detection of installed Google components and rollback to the original component state.
+- Aligns the version badge on the right and adds short descriptions for Quick Share and Pixel System Sounds.
+
+File transfers were verified in both directions between a ColorOS 17 realme and a Samsung Galaxy S24.
+
 ## 1.0.3-beta.1
 
 - Prepare Google Search during a navigation handle hold to reduce delays after idle on ColorOS.
