@@ -34,12 +34,9 @@ public final class UtkaModule extends XposedModule {
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
+        if ("com.google.android.gms".equals(param.getPackageName())) return;
         if (!param.isFirstPackage() || !Safety.first(param.getPackageName())) return;
         String packageName = param.getPackageName();
-        if (QuickShare.GMS.equals(packageName)) {
-            QuickShare.installHook(this, param.getClassLoader(), param.getApplicationInfo().sourceDir);
-            return;
-        }
         if(!Safety.blocked("pixel")) PixelEvents.install(this,packageName);
         if (!Safety.blocked("pixel") && "com.android.settings".equals(packageName) && packageName.equals(processName)) PixelPicker.install(this,param.getClassLoader());
         if ("com.android.systemui".equals(packageName) && packageName.equals(processName)) {

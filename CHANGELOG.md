@@ -1,5 +1,10 @@
 # Changelog
 
+## Beta 1.2
+
+- Removed Quick Share integration and the Google Play Services scope.
+- Restores any component settings saved by earlier builds.
+
 ## Beta 1.1
 
 - Restores Google Quick Share on compatible ColorOS builds, including the share sheet, Google settings and Quick Settings tile.

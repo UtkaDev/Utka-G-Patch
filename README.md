@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Use Utka G-Patch at your own risk.** The software is provided as is, without warranty. To the fullest extent permitted by applicable law, the authors and contributors accept no liability for bootloops, bricked devices, data loss, system failures or any other damage arising from installing, using, updating or removing Utka G-Patch. Back up your data and prepare a recovery method before installation.
 
-**[Beta 1.1](https://github.com/UtkaDev/Utka-G-Patch/releases/tag/v1.0.3-beta.1.1)** · **[Download APK](https://github.com/UtkaDev/Utka-G-Patch/releases/download/v1.0.3-beta.1.1/Utka-G-Patch-beta1.1.apk)**
+**[Beta 1.2](https://github.com/UtkaDev/Utka-G-Patch/releases/tag/v1.0.3-beta.1.2)** · **[Download APK](https://github.com/UtkaDev/Utka-G-Patch/releases/download/v1.0.3-beta.1.2/Utka-G-Patch-beta1.2.apk)**
 
 [Русский](README_RU.md) · [Compatibility](COMPATIBILITY.md) · [Audit](AUDIT.md)
 
@@ -11,10 +11,10 @@ An LSPosed module for ColorOS. It integrates Google search gestures, launcher an
 
 ## Install and update
 
-**Upgrading from a test build?** Beta 1.1 uses Android version code 70. Install over a build signed with the same release key. Debug builds use a different key. The release APK includes all 93 sounds.
+**Upgrading from a test build?** Beta 1.2 uses Android version code 73. Install over a build signed with the same release key. Debug builds use a different key. The release APK includes all 93 sounds.
 
 1. Use a recoverable test device with Android 15 or later, KernelSU Next and LSPosed supporting libxposed API 101. Back up your settings and confirm root ADB recovery access before enabling system hooks.
-2. Install a signed APK with `adb install -r Utka-G-Patch-beta1.1.apk`. Extract any distribution archive first. It contains an app, not a flashable module. Use the same signer for updates. Back up selections before changing packs. CI debug signatures can change between runs.
+2. Install a signed APK with `adb install -r Utka-G-Patch-beta1.2.apk`. Extract any distribution archive first. It contains an app, not a flashable module. Use the same signer for updates. Back up selections before changing packs. CI debug signatures can change between runs.
 3. Enable Utka G-Patch in LSPosed. Review the [recommended scope](app/src/main/resources/META-INF/xposed/scope.list) and select installed hosts. Grant the app root, open it and reboot. Enable one feature at a time. Check the original behavior again after disabling it.
 
 ## Recovery and removal

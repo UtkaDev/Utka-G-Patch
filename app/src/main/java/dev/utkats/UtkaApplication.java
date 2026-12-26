@@ -78,7 +78,8 @@ public final class UtkaApplication extends Application implements XposedServiceH
         try {
             var prefs = service.getRemotePreferences(PREFERENCE_GROUP);
             var edit = prefs.edit();
-            boolean changed = false;
+            boolean changed = prefs.contains("quick_share");
+            if (changed) edit.remove("quick_share");
             for (String key : PatchSettings.REMOTE_KEYS) {
                 boolean value = PatchSettings.local(context, key);
                 if (prefs.getBoolean(key, !value) == value) continue;

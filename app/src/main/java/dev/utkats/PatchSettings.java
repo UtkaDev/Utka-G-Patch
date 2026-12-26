@@ -24,7 +24,7 @@ public final class PatchSettings extends ContentProvider {
     static final String MONO_ICONS = "monochrome_status_icons";
     static final String[] EXPERIMENTS = {MONO_ICONS};
     static final String[] REMOTE_KEYS = {TRANSLATE, PHONE_AUDIO, GOOGLE_DOCK, DOCK_SWIPE, DOCK_STACKED,
-            GOOGLE_SANS, QuickShare.KEY};
+            GOOGLE_SANS};
 
     private static android.content.SharedPreferences preferences(Context context) {
         return context.createDeviceProtectedStorageContext()
@@ -134,11 +134,10 @@ public final class PatchSettings extends ContentProvider {
         if (!"read".equals(method)) throw new UnsupportedOperationException();
         String caller = getCallingPackage();
         if (!"com.android.systemui".equals(caller) && !LaunchRequest.GOOGLE.equals(caller)
-                && !GoogleDock.host(caller) && !StockPhoneAudio.PHONE.equals(caller) && !QuickShare.GMS.equals(caller)) {
+                && !GoogleDock.host(caller) && !StockPhoneAudio.PHONE.equals(caller)) {
             throw new SecurityException("Patch settings are for the module's host packages");
         }
         Bundle result = new Bundle();
-        result.putBoolean(QuickShare.KEY, local(getContext(), QuickShare.KEY));
         result.putBoolean(CTS, local(getContext(), CTS));
         result.putBoolean(TRANSLATE, local(getContext(), TRANSLATE));
         result.putBoolean(GOOGLE_DOCK, local(getContext(), GOOGLE_DOCK));

@@ -146,9 +146,6 @@ public final class MainActivity extends AppCompatActivity {
         var iconsCard = addCard(features);
         addToggle(iconsCard, "Google Monochrome Status Bar Icons", PatchSettings.MONO_ICONS);
         addSpaced(iconsCard, label("Эксперимент. Показывает маленькие значки уведомлений рядом с часами в системном цвете.", 14, false));
-        var quickShareCard = addCard(features);
-        QuickShare.add(this, quickShareCard);
-        addSpaced(quickShareCard, label("Отправка и приём файлов с устройств поблизости через Google Quick Share.", 14, false));
         var pixelSoundsCard = addCard(features);
         PixelSounds.add(this, pixelSoundsCard);
         addSpaced(pixelSoundsCard, label("Заменяет системные звуки на звуки Pixel и добавляет мелодии Pixel в настройки ColorOS.", 14, false));

@@ -27,7 +27,6 @@ final class Safety {
             case PatchSettings.DOCK_STACKED -> "s";
             case PatchSettings.PHONE_AUDIO -> "p";
             case "pixel" -> "a";
-            case QuickShare.KEY -> "q";
             default -> throw new IllegalArgumentException(key);
         };
     }
@@ -58,7 +57,7 @@ final class Safety {
         String apk=quote(ctx.getApplicationInfo().sourceDir);
         ready=root("set -e;umask 077;mkdir -p "+DIR+";cd "+DIR+";"+
                 "unzip -p "+apk+" assets/guard.sh > guard.new;sh -n guard.new;"+
-                "test -s guard.new;mv guard.new guard.sh;"+
+                "test -s guard.new;mv guard.new guard.sh;if [ -f quick-share/restore ];then sh quick-share/restore;fi;"+
                 "if [ -f /data/adb/utka-pixel-audio/active ];then "+
                 "unzip -p "+apk+" assets/pixel/control.sh > control.new;sh -n control.new;"+
                 "mv control.new /data/adb/utka-pixel-audio/control.sh;"+
